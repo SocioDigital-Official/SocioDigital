@@ -21,6 +21,7 @@ import gzip
 import itertools
 import re
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -41,6 +42,10 @@ from src.rag.chunker import LegalHierarchicalChunker  # noqa: E402
 TAMANHO_LOTE = 64
 LIMITE_CORPO = 2000
 SOBREPOSICAO = 200
+# Até 120 s: é quanto o Windows segura um socket em TIME_WAIT.
+ESPERAS_RETENTATIVA = (30, 60, 120, 120, 120)
+# O timeout da API (5 s) é para consulta; numa carga longa o upsert passa disso.
+TIMEOUT_QDRANT_CARGA = 120
 NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "socio-digital/recorte-rag-v1")
 CHUNKER = LegalHierarchicalChunker()
 
@@ -61,6 +66,7 @@ Embed = Callable[[list[str]], list[list[float]]]
 def estatisticas_novas() -> dict[str, int]:
     return {
         "documentos": 0,
+        "pulados": 0,
         "chunks_base": 0,
         "riscados_integralmente": 0,
         "partes_vazias": 0,
@@ -191,10 +197,19 @@ def itens_do_documento(
             indice += 1
 
 
-def _apagar_documento(client: QdrantClient, colecao: str, documento_id: str) -> None:
-    filtro = qm.Filter(
+def _filtro_documento(documento_id: str) -> qm.Filter:
+    return qm.Filter(
         must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=documento_id))]
     )
+
+
+def _pontos_do_documento(client: QdrantClient, colecao: str, documento_id: str) -> int:
+    filtro = _filtro_documento(documento_id)
+    return client.count(colecao, count_filter=filtro, exact=True).count
+
+
+def _apagar_documento(client: QdrantClient, colecao: str, documento_id: str) -> None:
+    filtro = _filtro_documento(documento_id)
     try:
         client.delete(collection_name=colecao, points_selector=qm.FilterSelector(filter=filtro))
     except Exception as exc:
@@ -233,21 +248,29 @@ def ingerir(
     embed: Embed,
     colecao: str,
     limite: int | None = None,
+    retomar: bool = False,
 ) -> dict[str, int]:
     VectorStore(
         settings.model_copy(update={"collection_name": colecao}), client
     ).ensure_collection()
+    # Sem índice, cada exclusão por documento varre a coleção inteira.
+    client.create_payload_index(colecao, "document_id", qm.PayloadSchemaType.KEYWORD, wait=True)
     estatisticas = estatisticas_novas()
     gravados = 0
     lote: list = []
     apagados: set[str] = set()
     for linha in itertools.islice(ler_csv(caminho_csv), limite):
         documento = linha["documento_id"]
+        estatisticas["documentos"] += 1
+        itens = list(itens_do_documento(linha, estatisticas))
+        if retomar and documento not in apagados:
+            if _pontos_do_documento(client, colecao, documento) == len(itens):
+                estatisticas["pulados"] += 1
+                continue
         if documento not in apagados:
             _apagar_documento(client, colecao, documento)
             apagados.add(documento)
-        estatisticas["documentos"] += 1
-        for item in itens_do_documento(linha, estatisticas):
+        for item in itens:
             lote.append(item)
             if len(lote) == TAMANHO_LOTE:
                 _gravar(client, colecao, embed, lote)
@@ -269,6 +292,25 @@ def resumo_dry_run(caminho_csv: Path, *, settings: Settings, limite: int | None 
         estatisticas["pontos"] * settings.embedding_dimensions * 4
     )
     return estatisticas
+
+
+def com_retentativas(
+    embed: Embed,
+    esperas: tuple[int, ...] = ESPERAS_RETENTATIVA,
+    dormir: Callable[[float], None] = time.sleep,
+) -> Embed:
+    """Repete o lote após falha passageira do Ollama; a carga não retoma se o processo cair."""
+
+    def tentar(textos: list[str]) -> list[list[float]]:
+        for espera in esperas:
+            try:
+                return embed(textos)
+            except DependencyUnavailable as exc:
+                print(f"embed falhou ({exc}); nova tentativa em {espera} s", file=sys.stderr)
+                dormir(espera)
+        return embed(textos)
+
+    return tentar
 
 
 def embedder_ollama(settings: Settings) -> Embed:
@@ -299,6 +341,11 @@ def main(
     parser.add_argument("--colecao", default=None, help="obrigatório na gravação (sem padrão)")
     parser.add_argument("--limite", type=int, default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--retomar",
+        action="store_true",
+        help="pula documento com todos os pontos já gravados; só para o mesmo CSV e chunker",
+    )
     args = parser.parse_args(argv)
     settings = Settings()
 
@@ -321,9 +368,9 @@ def main(
     if not args.colecao:
         parser.error("--colecao é obrigatório para gravar (não há padrão)")
     if client is None:
-        client = QdrantClient(url=str(settings.qdrant_url), timeout=settings.qdrant_timeout)
+        client = QdrantClient(url=str(settings.qdrant_url), timeout=TIMEOUT_QDRANT_CARGA)
     if embed is None:
-        embed = embedder_ollama(settings)
+        embed = com_retentativas(embedder_ollama(settings))
     r = ingerir(
         args.csv,
         settings=settings,
@@ -331,9 +378,11 @@ def main(
         embed=embed,
         colecao=args.colecao,
         limite=args.limite,
+        retomar=args.retomar,
     )
     for chave in (
         "documentos",
+        "pulados",
         "pontos",
         "gravados",
         "riscados_integralmente",
