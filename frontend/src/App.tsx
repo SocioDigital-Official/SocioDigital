@@ -14,8 +14,14 @@ import { RecuperarSenha } from './pages/RecuperarSenha';
 import { Login } from './pages/Login';
 import { api, ApiError } from './services/api';
 import type { Account, Company } from './types';
+import { isPresentation, presentationExit } from './services/presentation-mode';
 
-function Workspace({ user, onEnd }: { user: Account; onEnd: () => void }) {
+const presentationAccount: Account = {
+  id: 'conta-apresentacao',
+  email: 'apresentacao@example.invalid',
+};
+
+function Workspace({ user, onEnd, presentation = false }: { user: Account; onEnd: () => void; presentation?: boolean }) {
   const [companies, setCompanies] = useState<Company[] | null>(null);
   const [request, setRequest] = useState(0),
     [error, setError] = useState('');
@@ -106,10 +112,16 @@ function Workspace({ user, onEnd }: { user: Account; onEnd: () => void }) {
         company={company}
         onSelect={select}
         onLogout={logout}
+        presentation={presentation}
       />
       <div className="workspace-body">
         <Header title={titles[page]} email={user.email} />
         <main className="page-body" key={company?.id}>
+          {presentation && (
+            <p className="notice">
+              <strong>Modo de apresentação.</strong> Dados fictícios para navegação. As ações de gravação estão indisponíveis.
+            </p>
+          )}
           {error && (
             <p className="notice" role="alert">
               {error}
@@ -157,6 +169,7 @@ function protectedRoute(hash: string | null) {
 }
 
 export function App() {
+  const presentation = isPresentation();
   const [publicRoute, setPublicRoute] = useState(location.hash);
   useEffect(() => {
     const navigate = () => setPublicRoute(location.hash);
@@ -179,6 +192,7 @@ export function App() {
   const [account, setAccount] = useState<Account | null | undefined>(undefined),
     [notice, setNotice] = useState('');
   useEffect(() => {
+    if (presentation) return;
     let live = true;
     api
       .getMe()
@@ -208,7 +222,11 @@ export function App() {
       live = false;
       window.removeEventListener('session-expired', end);
     };
-  }, []);
+  }, [presentation]);
+  if (presentation) {
+    if (isLanding && publicRoute) return <Landing signedIn />;
+    return <Workspace user={presentationAccount} presentation onEnd={presentationExit} />;
+  }
   const [action, query = ''] = publicRoute.slice(1).split('?');
   const params = new URLSearchParams(query);
   const destination = protectedRoute(publicRoute) || protectedRoute(params.get('destino'));

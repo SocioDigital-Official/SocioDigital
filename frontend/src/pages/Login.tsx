@@ -6,6 +6,7 @@ import {
   LockKeyhole,
 } from 'lucide-react';
 import { AccessCover } from '../components/AccessCover';
+import { presentationLink } from '../services/presentation-mode';
 import { api } from '../services/api';
 import type { Account } from '../types';
 
@@ -118,6 +119,9 @@ export function Login({
               <ArrowRight size={18} />
             </button>
           </form>
+          <a className="secondary mt-4" href={presentationLink()}>
+            Abrir modo de apresentação
+          </a>
           <p className="access-switch">
             {register ? 'Já tem uma conta?' : 'Primeiro acesso?'}{' '}
             <a className="inline-flex min-h-11 items-center font-semibold text-link underline" href={switchRoute}>

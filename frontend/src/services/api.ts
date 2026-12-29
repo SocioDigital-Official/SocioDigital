@@ -1,3 +1,4 @@
+import { isPresentation } from './presentation-mode';
 import type { Account, Company, Credentials, Page } from '../types';
 
 export class ApiError extends Error {
@@ -58,6 +59,10 @@ class ApiClient {
     return this.csrf;
   }
   async request<T>(path: string, options: RequestInit = {}) {
+    if (isPresentation()) {
+      const { readPresentation } = await import('./presentation-data');
+      return readPresentation(path, options) as T;
+    }
     const headers = new Headers(options.headers);
     if (typeof options.body === 'string' && !headers.has('Content-Type'))
       headers.set('Content-Type', 'application/json');

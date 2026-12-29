@@ -1,3 +1,4 @@
+import { presentationLink } from '../services/presentation-mode';
 import { useEffect, useState } from 'react';
 import {
   ArrowDown,
@@ -257,6 +258,7 @@ export function Landing({ signedIn }: { signedIn: boolean }) {
                 {signedIn ? 'Acessar meu assistente' : 'Criar minha conta'}{' '}
                 <ArrowRight size={18} />
               </a>
+              {!signedIn && <a className="lp-textlink" href={presentationLink()}>Abrir modo de apresentação</a>}
               <a className="lp-textlink" href="#recursos">
                 Conhecer os recursos <ArrowDown size={16} />
               </a>

@@ -36,12 +36,14 @@ export function Sidebar({
   company,
   onSelect,
   onLogout,
+  presentation = false,
 }: {
   page: string;
   companies: Company[];
   company?: Company;
   onSelect: (id: string) => void;
   onLogout: () => void;
+  presentation?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -101,7 +103,7 @@ export function Sidebar({
             ))}
         </nav>
         <button className="logout" onClick={onLogout}>
-          <LogOut size={17} /> Sair da conta
+          <LogOut size={17} /> {presentation ? 'Sair da apresentação' : 'Sair da conta'}
         </button>
       </div>
     </aside>
